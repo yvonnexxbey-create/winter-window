@@ -32,106 +32,113 @@ export const WinterWindow: React.FC = () => {
   useEffect(() => {
     if (!videoRef.current || !fogCanvasRef.current || !snowCanvasRef.current) return;
 
-    // Resolve Classes safely handling different ESM bundle structures (default vs named)
-    // @ts-ignore
-    const Camera = cameraUtils.Camera || cameraUtils.default?.Camera;
-    // @ts-ignore
-    const FaceMesh = faceMeshModule.FaceMesh || faceMeshModule.default?.FaceMesh || faceMeshModule.default;
-    // @ts-ignore
-    const Hands = handsModule.Hands || handsModule.default?.Hands || handsModule.default;
+    let active = true;
 
-    if (!Camera || !FaceMesh || !Hands) {
-        console.error("Failed to load Vision modules", { Camera, FaceMesh, Hands });
-        setStatus(DetectionStatus.ERROR);
-        return;
-    }
+    const init = async () => {
+      try {
+        // Resolve Classes safely handling different ESM bundle structures (default vs named)
+        // @ts-ignore
+        const Camera = cameraUtils.Camera || cameraUtils.default?.Camera;
+        // @ts-ignore
+        const FaceMesh = faceMeshModule.FaceMesh || faceMeshModule.default?.FaceMesh || faceMeshModule.default;
+        // @ts-ignore
+        const Hands = handsModule.Hands || handsModule.default?.Hands || handsModule.default;
 
-    const faceMesh = new FaceMesh({
-      locateFile: (file: string) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`,
-    });
+        if (!Camera || !FaceMesh || !Hands) {
+            throw new Error("Vision modules (MediaPipe) failed to load correctly from bundle.");
+        }
 
-    faceMesh.setOptions({
-      maxNumFaces: 1,
-      refineLandmarks: true,
-      minDetectionConfidence: 0.5,
-      minTrackingConfidence: 0.5,
-    });
+        const faceMesh = new FaceMesh({
+          locateFile: (file: string) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`,
+        });
 
-    faceMesh.onResults((results: any) => {
-      if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
-        const landmarks = results.multiFaceLandmarks[0];
-        // Upper lip: 13, Lower lip: 14
-        const upperLip = landmarks[13];
-        const lowerLip = landmarks[14];
-        
-        // For better accuracy, normalize by face height
-        const topHead = landmarks[10];
-        const bottomHead = landmarks[152];
-        const faceHeight = Math.sqrt(
-            Math.pow(topHead.x - bottomHead.x, 2) + Math.pow(topHead.y - bottomHead.y, 2)
-        );
+        faceMesh.setOptions({
+          maxNumFaces: 1,
+          refineLandmarks: true,
+          minDetectionConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+        });
 
-        const lipDistance = Math.sqrt(
-          Math.pow(upperLip.x - lowerLip.x, 2) + Math.pow(upperLip.y - lowerLip.y, 2)
-        );
+        faceMesh.onResults((results: any) => {
+          if (!active) return;
+          if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+            const landmarks = results.multiFaceLandmarks[0];
+            const upperLip = landmarks[13];
+            const lowerLip = landmarks[14];
+            
+            const topHead = landmarks[10];
+            const bottomHead = landmarks[152];
+            const faceHeight = Math.sqrt(
+                Math.pow(topHead.x - bottomHead.x, 2) + Math.pow(topHead.y - bottomHead.y, 2)
+            );
 
-        // Check if mouth open ratio is significant (e.g., > 3% of face height)
-        if (faceHeight > 0 && (lipDistance / faceHeight) > 0.03) {
-            isMouthOpenRef.current = true;
-        } else {
+            const lipDistance = Math.sqrt(
+              Math.pow(upperLip.x - lowerLip.x, 2) + Math.pow(upperLip.y - lowerLip.y, 2)
+            );
+
+            if (faceHeight > 0 && (lipDistance / faceHeight) > 0.03) {
+                isMouthOpenRef.current = true;
+            } else {
+                isMouthOpenRef.current = false;
+            }
+          } else {
             isMouthOpenRef.current = false;
-        }
-      } else {
-        isMouthOpenRef.current = false;
+          }
+        });
+
+        const hands = new Hands({
+          locateFile: (file: string) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
+        });
+
+        hands.setOptions({
+          maxNumHands: 1,
+          modelComplexity: 1,
+          minDetectionConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+        });
+
+        hands.onResults((results: any) => {
+          if (!active) return;
+          if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            isHandPresentRef.current = true;
+            const landmarks = results.multiHandLandmarks[0];
+            const indexTip = landmarks[8];
+            handPositionRef.current = { x: indexTip.x, y: indexTip.y };
+          } else {
+            isHandPresentRef.current = false;
+            handPositionRef.current = null;
+            prevHandPositionRef.current = null;
+          }
+        });
+
+        // Camera setup
+        const camera = new Camera(videoRef.current, {
+          onFrame: async () => {
+            if (active && videoRef.current) {
+              try {
+                await faceMesh.send({ image: videoRef.current });
+                await hands.send({ image: videoRef.current });
+              } catch (e) {
+                console.error("Frame processing error:", e);
+              }
+            }
+          },
+          width: 1280,
+          height: 720,
+        });
+
+        await camera.start();
+        if (active) setStatus(DetectionStatus.active);
+      } catch (err: any) {
+        console.error("Initialization error:", err);
+        if (active) setStatus(DetectionStatus.ERROR);
       }
-    });
+    };
 
-    const hands = new Hands({
-      locateFile: (file: string) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
-    });
-
-    hands.setOptions({
-      maxNumHands: 1,
-      modelComplexity: 1,
-      minDetectionConfidence: 0.5,
-      minTrackingConfidence: 0.5,
-    });
-
-    hands.onResults((results: any) => {
-      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-        isHandPresentRef.current = true;
-        const landmarks = results.multiHandLandmarks[0];
-        // Index finger tip is landmark 8
-        const indexTip = landmarks[8];
-        handPositionRef.current = { x: indexTip.x, y: indexTip.y };
-      } else {
-        isHandPresentRef.current = false;
-        handPositionRef.current = null;
-        prevHandPositionRef.current = null; // Reset previous position
-      }
-    });
-
-    // Camera setup
-    const camera = new Camera(videoRef.current, {
-      onFrame: async () => {
-        if (videoRef.current) {
-          await faceMesh.send({ image: videoRef.current });
-          await hands.send({ image: videoRef.current });
-        }
-      },
-      width: 1280,
-      height: 720,
-    });
-
-    camera.start()
-      .then(() => setStatus(DetectionStatus.active))
-      .catch((err: any) => {
-        console.error(err);
-        setStatus(DetectionStatus.ERROR);
-      });
+    init();
 
     return () => {
-        // Cleanup not fully supported by basic MP Camera utils without stopping tracks manually
+      active = false;
     };
   }, []);
 
@@ -318,6 +325,28 @@ export const WinterWindow: React.FC = () => {
         </div>
       </div>
       
+      {/* Error Overlay */}
+      {status === DetectionStatus.ERROR && (
+          <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md">
+              <div className="text-center p-8 max-w-md bg-red-900/20 rounded-2xl border border-red-500/30">
+                  <div className="w-16 h-16 bg-red-500/20 rounded-full flex items-center justify-center mx-auto mb-4">
+                      <span className="text-red-500 text-3xl">!</span>
+                  </div>
+                  <h2 className="text-red-200 text-xl font-light mb-4">Failed to initialize</h2>
+                  <p className="text-red-100/60 text-sm mb-6">
+                      There was an error loading the vision models or accessing your camera. 
+                      Please ensure you have granted camera permissions and are using a modern browser.
+                  </p>
+                  <button 
+                    onClick={() => window.location.reload()}
+                    className="px-6 py-2 bg-red-500 hover:bg-red-600 text-white rounded-full transition-colors font-medium"
+                  >
+                    Try Again
+                  </button>
+              </div>
+          </div>
+      )}
+
       {/* Loading Overlay */}
       {status === DetectionStatus.LOADING && (
           <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">

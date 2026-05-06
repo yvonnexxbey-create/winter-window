@@ -3,5 +3,6 @@
   "description": "An interactive augmented reality experience featuring a foggy window effect triggered by breath and cleared by touch, with a dynamic snow particle system.",
   "requestFramePermissions": [
     "camera"
-  ]
+  ],
+  "majorCapabilities": []
 }
